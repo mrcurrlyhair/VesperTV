@@ -1979,18 +1979,30 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
     _progressReady = false;
     DesktopLiveRecovery.of(_player).stop();
     await _player.stop();
-    final error = await IosPip.start(
-      url: url,
-      live: live,
-      position: position.inMilliseconds / 1000,
-      // A source's own headers (Media Hub), else the playlist's User-Agent
-      // choice, win over ours.
-      headers: PlaylistUserAgent.withAgent(
-          StreamDrm.withoutDrm(
-              PlaylistUserAgent.instance.channelHeaders(channel)),
-          kDesktopStreamUserAgent),
-    );
-    if (!mounted) return;
+    Future<String?> open() => IosPip.start(
+          url: url,
+          live: live,
+          position: position.inMilliseconds / 1000,
+          // A source's own headers (Media Hub), else the playlist's
+          // User-Agent choice, win over ours.
+          headers: PlaylistUserAgent.withAgent(
+              StreamDrm.withoutDrm(
+                  PlaylistUserAgent.instance.channelHeaders(channel)),
+              kDesktopStreamUserAgent),
+        );
+    var error = await open();
+    // A provider that allows one connection may still count the one mpv just
+    // closed, and refuses this one: once more when it has let go.
+    if (mounted && error != null && error.startsWith('load-failed')) {
+      debugPrint('IosPip: $error, trying once more');
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (mounted) error = await open();
+    }
+    if (!mounted) {
+      // Closed meanwhile (dispose stopped an earlier try).
+      if (error == null) unawaited(IosPip.stop());
+      return;
+    }
     if (error == null) {
       debugPrint('IosPip: started (${live ? 'live' : 'vod'})');
       setState(() {

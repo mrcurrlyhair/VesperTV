@@ -6,8 +6,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+import '../../utils/desktop_platform.dart';
 import 'play_on_tv_protocol.dart';
 import 'play_on_tv_receiver.dart' show isLocalAddress;
 
@@ -149,6 +151,12 @@ class PlayOnTvSender {
   Future<List<PlayOnTvTv>> discover(
       {Duration wait = const Duration(milliseconds: 1500),
       String probe = PlayOnTvBeacon.playProbe}) async {
+    // iPhone / iPad: the probe runs in Swift, no Dart socket (the crash
+    // above). Tests with their own targets keep the Dart one.
+    if (isIosTarget && probeTargets == null) {
+      final native = await _discoverNative(wait, probe);
+      if (native != null) return native;
+    }
     final RawDatagramSocket socket;
     try {
       socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
@@ -167,18 +175,7 @@ class PlayOnTvSender {
           return;
         }
         if (d == null) return;
-        if (!isLocalAddress(d.address)) continue;
-        final b = PlayOnTvBeacon.decode(d.data);
-        if (b == null) continue;
-        found[b.id] = PlayOnTvTv(
-            name: b.name,
-            kind: b.kind,
-            id: b.id,
-            address: d.address,
-            port: b.port,
-            syncTag: b.syncTag,
-            features: b.features)
-          ..onWifi = true;
+        _addAnswer(found, d.address, d.data);
       }
     }
 
@@ -204,6 +201,53 @@ class PlayOnTvSender {
     final tvs = found.values.toList();
     log('PlayOnTv: ${tvs.length} TV(s) answered on the Wi-Fi');
     return tvs;
+  }
+
+  static void _addAnswer(
+      Map<String, PlayOnTvTv> found, InternetAddress from, Uint8List data) {
+    if (!isLocalAddress(from)) return;
+    final b = PlayOnTvBeacon.decode(data);
+    if (b == null) return;
+    found[b.id] = PlayOnTvTv(
+        name: b.name,
+        kind: b.kind,
+        id: b.id,
+        address: from,
+        port: b.port,
+        syncTag: b.syncTag,
+        features: b.features)
+      ..onWifi = true;
+  }
+
+  static const _probeChannel = MethodChannel('vespertv/lan_probe');
+
+  /// [discover] through `VesperLanProbe` (ios/Runner/AppDelegate.swift).
+  /// Null = a build without it: the Dart socket is used.
+  Future<List<PlayOnTvTv>?> _discoverNative(Duration wait, String probe) async {
+    try {
+      final targets = await _defaultTargets();
+      final answers = await _probeChannel.invokeListMethod<Object?>('probe', {
+        'targets': [for (final t in targets) t.address],
+        'port': discoveryPort,
+        'data': Uint8List.fromList(PlayOnTvBeacon.probe(probe)),
+        'wait': wait.inMilliseconds,
+      });
+      final found = <String, PlayOnTvTv>{};
+      for (final a in answers ?? const <Object?>[]) {
+        if (a is! Map) continue;
+        final from = InternetAddress.tryParse('${a['from']}');
+        final data = a['data'];
+        if (from == null || data is! Uint8List) continue;
+        _addAnswer(found, from, data);
+      }
+      log('PlayOnTv: ${found.length} TV(s) answered on the Wi-Fi');
+      return found.values.toList();
+    } on MissingPluginException {
+      return null;
+    } catch (e) {
+      log('PlayOnTv: discovery failed (${e.runtimeType})');
+      return <PlayOnTvTv>[];
+    }
   }
 
   /// One probe to each of [targets], a short breath every 32 packets so

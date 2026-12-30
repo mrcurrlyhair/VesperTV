@@ -88,13 +88,26 @@ class IosPip {
       final segments =
           uri.pathSegments.where((s) => s.isNotEmpty).toList(growable: false);
       if (path.endsWith('.ts')) {
-        // Xtream: /live/user/pass/id.ts -> .m3u8. Another server's raw TS
-        // has no HLS twin we know of.
-        if (segments.length == 4 && segments.first == 'live') {
+        // Xtream: …/live/user/pass/id.ts -> .m3u8, also behind a sub-path.
+        // Another server's raw TS has no HLS twin we know of.
+        final n = segments.length;
+        if (n >= 4 && segments[n - 4] == 'live') {
           return uri
               .replace(
                   path: '${uri.path.substring(0, uri.path.length - 3)}.m3u8')
               .toString();
+        }
+        // The same without /live/, as many M3U playlists write it:
+        // /user/pass/id.ts (a numeric id).
+        if (n == 3) {
+          final id = segments.last.substring(0, segments.last.length - 3);
+          if (int.tryParse(id) != null) {
+            return uri.replace(pathSegments: [
+              'live',
+              ...segments.take(2),
+              '$id.m3u8'
+            ]).toString();
+          }
         }
         return null;
       }

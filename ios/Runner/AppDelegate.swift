@@ -24,6 +24,7 @@ import StoreKit
   private var remoteShortcut: VesperRemoteShortcut?
   private var photoPicker: VesperPhotoPicker?
   private var duo: VesperDuo?
+  private var lanProbe: VesperLanProbe?
 
   override func application(
     _ application: UIApplication,
@@ -54,6 +55,9 @@ import StoreKit
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VesperDuo") {
       duo = VesperDuo(registrar: registrar)
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VesperLanProbe") {
+      lanProbe = VesperLanProbe(messenger: registrar.messenger())
     }
     VesperNowPlaying.register(engineBridge.pluginRegistry)
     #if VESPER_PAYWALL
@@ -180,6 +184,8 @@ final class VesperPip: NSObject, AVPictureInPictureControllerDelegate {
       result("no-view")
       return
     }
+    // Voice commands leave the session on recording, and PiP only starts on playback.
+    try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
     try? AVAudioSession.sharedInstance().setActive(true)
     let asset = AVURLAsset(
       url: url,
@@ -1757,3 +1763,97 @@ final class VesperDuoWatcher: UIView {
   }
 }
 #endif
+
+/// Play on TV / Family photos > the search for TVs on the Wi-Fi (`vespertv/lan_probe`, Dart
+/// `PlayOnTvSender.discover`): one UDP packet to each address, then the answers that come
+/// within the wait. Here rather than in Dart, whose socket took the app down on iPhone
+/// (TestFlight 1245). A refused address (broadcast, Local Network off) is skipped.
+final class VesperLanProbe: NSObject {
+  private let channel: FlutterMethodChannel
+  private let queue = DispatchQueue(label: "vespertv.lan-probe", qos: .userInitiated)
+
+  init(messenger: FlutterBinaryMessenger) {
+    channel = FlutterMethodChannel(name: "vespertv/lan_probe", binaryMessenger: messenger)
+    super.init()
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "probe" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let self = self, let args = call.arguments as? [String: Any],
+        let targets = args["targets"] as? [String],
+        let port = (args["port"] as? Int).flatMap({ UInt16(exactly: $0) }),
+        let data = (args["data"] as? FlutterStandardTypedData)?.data, !data.isEmpty
+      else {
+        result([])
+        return
+      }
+      let wait = min(max(args["wait"] as? Int ?? 1500, 0), 10_000)
+      self.queue.async {
+        let answers = Self.probe(targets, port: port, data: data, wait: wait)
+        DispatchQueue.main.async { result(answers) }
+      }
+    }
+  }
+
+  private static func probe(_ targets: [String], port: UInt16, data: Data, wait: Int) -> [[String: Any]] {
+    let fd = socket(AF_INET, SOCK_DGRAM, 0)
+    guard fd >= 0 else { return [] }
+    defer { close(fd) }
+    _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
+    var answers: [[String: Any]] = []
+    let packet = [UInt8](data)
+    for (i, target) in targets.enumerated() {
+      var to = sockaddr_in()
+      to.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+      to.sin_family = sa_family_t(AF_INET)
+      to.sin_port = port.bigEndian
+      guard inet_pton(AF_INET, target, &to.sin_addr) == 1 else { continue }
+      _ = withUnsafePointer(to: &to) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          sendto(fd, packet, packet.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+      }
+      // A short breath, so the send buffer stays free.
+      if (i + 1) % 32 == 0 {
+        usleep(4000)
+        receive(fd, into: &answers)
+      }
+    }
+    let end = DispatchTime.now().uptimeNanoseconds + UInt64(wait) * 1_000_000
+    while answers.count < 256 {
+      let now = DispatchTime.now().uptimeNanoseconds
+      guard now < end else { break }
+      var waiting = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+      let ready = poll(&waiting, 1, Int32((end - now) / 1_000_000) + 1)
+      if ready < 0 && errno != EINTR { break }
+      if ready > 0 {
+        let before = answers.count
+        receive(fd, into: &answers)
+        // Only an error was waiting: no busy loop on it.
+        if answers.count == before { usleep(10_000) }
+      }
+    }
+    return answers
+  }
+
+  private static func receive(_ fd: Int32, into answers: inout [[String: Any]]) {
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while answers.count < 256 {
+      var from = sockaddr_in()
+      var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+      let count = withUnsafeMutablePointer(to: &from) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+          recvfrom(fd, &buffer, buffer.count, 0, $0, &length)
+        }
+      }
+      guard count > 0 else { return }
+      var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+      guard inet_ntop(AF_INET, &from.sin_addr, &text, socklen_t(INET_ADDRSTRLEN)) != nil else { continue }
+      answers.append([
+        "from": String(cString: text),
+        "data": FlutterStandardTypedData(bytes: Data(buffer[0..<count])),
+      ])
+    }
+  }
+}

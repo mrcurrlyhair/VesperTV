@@ -14,6 +14,14 @@ void main() {
           'http://host:8080/live/user/pass/123.m3u8');
     });
 
+    test('the short form with .ts, and /live/ behind a sub-path', () {
+      expect(IosPip.linkFor('http://host:8080/user/pass/123.ts', live: true),
+          'http://host:8080/live/user/pass/123.m3u8');
+      expect(
+          IosPip.linkFor('http://host/tv/live/user/pass/123.ts', live: true),
+          'http://host/tv/live/user/pass/123.m3u8');
+    });
+
     test('live HLS stays as it is', () {
       const url = 'https://cdn.example/stream/index.m3u8?token=a';
       expect(IosPip.linkFor(url, live: true), url);
