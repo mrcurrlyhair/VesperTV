@@ -23,6 +23,7 @@ import StoreKit
   private var icloud: VesperICloud?
   private var remoteShortcut: VesperRemoteShortcut?
   private var photoPicker: VesperPhotoPicker?
+  private var duo: VesperDuo?
 
   override func application(
     _ application: UIApplication,
@@ -50,6 +51,9 @@ import StoreKit
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VesperPhotoPicker") {
       photoPicker = VesperPhotoPicker(messenger: registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VesperDuo") {
+      duo = VesperDuo(registrar: registrar)
     }
     VesperNowPlaying.register(engineBridge.pluginRegistry)
     #if VESPER_PAYWALL
@@ -1647,3 +1651,109 @@ final class VesperPhotoPicker: NSObject, PHPickerViewControllerDelegate,
     return CGImageDestinationFinalize(file) ? target.path : nil
   }
 }
+
+/// iPhone Duo (`vespertv/duo`, Dart `IphoneDuo`): where the inner screen folds and whether it
+/// is half open. Dart calls "start" once its first page is up (no Flutter view before that) and
+/// gets "fold" on each change; nil = no fold. The APIs need Xcode 27.1's SDK: without the
+/// workflow's VESPER_DUO condition, and before iOS 27.1, "start" just answers nil.
+final class VesperDuo: NSObject {
+  private weak var registrar: FlutterPluginRegistrar?
+  private let channel: FlutterMethodChannel
+  private var watcher: UIView?
+
+  init(registrar: FlutterPluginRegistrar) {
+    self.registrar = registrar
+    channel = FlutterMethodChannel(name: "vespertv/duo", binaryMessenger: registrar.messenger())
+    super.init()
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "start" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      result(self?.start())
+    }
+  }
+
+  private func start() -> [String: Any]? {
+    #if VESPER_DUO
+    guard #available(iOS 27.1, *) else { return nil }
+    if let watcher = watcher as? VesperDuoWatcher { return watcher.fold }
+    guard let view = registrar?.viewController?.view else { return nil }
+    let watcher = VesperDuoWatcher(frame: view.bounds)
+    watcher.onChange = { [weak self] fold in
+      self?.channel.invokeMethod("fold", arguments: fold)
+    }
+    watcher.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    view.insertSubview(watcher, at: 0)
+    self.watcher = watcher
+    #endif
+    return nil
+  }
+}
+
+#if VESPER_DUO
+/// An invisible view as large as Flutter's, so its regions are in Flutter's coordinates.
+/// Folding sends a burst of half-way states: it reads once they stop, and once more a second
+/// later (some regions settle with no further event).
+@available(iOS 27.1, *)
+final class VesperDuoWatcher: UIView {
+  var onChange: (([String: Any]?) -> Void)?
+  private(set) var fold: [String: Any]?
+  private var halfOpen = false
+  private var reads: [DispatchWorkItem] = []
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    accessibilityElementsHidden = true
+    backgroundColor = .clear
+    addInteraction(
+      UIHingeInteraction { [weak self] _, update in
+        guard let self else { return }
+        self.halfOpen = update.hinge?.status == .partiallyOpen
+        self.readSoon()
+      })
+  }
+
+  required init?(coder: NSCoder) { return nil }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    readSoon()
+  }
+
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    readSoon()
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    readSoon()
+  }
+
+  private func readSoon() {
+    reads.forEach { $0.cancel() }
+    reads = [0.15, 1.0].map { delay in
+      let read = DispatchWorkItem { [weak self] in self?.read() }
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: read)
+      return read
+    }
+  }
+
+  private func read() {
+    guard window != nil else { return }
+    var now: [String: Any]?
+    if let region = reservedRegions(kind: .division, options: .includeInactive).first {
+      now = [
+        "x": Double(region.frame.minX), "y": Double(region.frame.minY),
+        "width": Double(region.frame.width), "height": Double(region.frame.height),
+        "halfOpen": halfOpen,
+      ]
+    }
+    guard (now as NSDictionary?) != (fold as NSDictionary?) else { return }
+    fold = now
+    onChange?(now)
+  }
+}
+#endif

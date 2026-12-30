@@ -16,6 +16,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'services/stream_dashboard/stream_dashboard.dart';
+import 'services/iphone_duo.dart';
 import 'services/music/music_car.dart';
 import 'services/music/music_downloads.dart';
 import 'services/music/music_library.dart';
@@ -3512,7 +3513,9 @@ class _NoxIptvAppState extends State<NoxIptvApp>
           // happened to be built into (see LiveResumeHint's doc
           // comment).
           // Remote assistance captures this boundary (what a helper sees).
-          builder: (context, child) => RepaintBoundary(
+          // iPhone Duo: dialogs and sheets keep off the fold.
+          builder: (context, child) => IphoneDuoFeatures(
+              child: RepaintBoundary(
             key: AssistHost.captureKey,
             child: Stack(
               children: [
@@ -3551,7 +3554,7 @@ class _NoxIptvAppState extends State<NoxIptvApp>
                 const RemoteAssistBanner(),
               ],
             ),
-          ),
+          )),
           // Always dark, regardless of the OS/system light-dark setting —
           // a deliberate streaming-app convention (Netflix/YouTube/Plex
           // all do this too), confirmed directly: "keep it always dark and

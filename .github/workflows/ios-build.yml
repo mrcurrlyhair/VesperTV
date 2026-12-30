@@ -30,7 +30,9 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Xcode 27.1: a build from Xcode 26 stops short of the iPhone Duo's status
+    # bar and camera, and its fold APIs aren't in that SDK.
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +44,19 @@ jobs:
       - run: flutter --version
       - run: flutter pub get
 
+      # VesperDuo (ios/Runner/AppDelegate.swift) only compiles with the iOS
+      # 27.1 SDK; an older Xcode builds the app without it.
+      - name: iPhone Duo support (iOS 27.1 SDK)
+        shell: bash
+        run: |
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          if [ "$(printf '%s\n' 27.1 "$sdk" | sort -V | head -1)" = 27.1 ]; then
+            printf '\nSWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) VESPER_DUO\n' >> ios/Flutter/Release.xcconfig
+            echo "iPhone Duo: on (iOS SDK $sdk)"
+          else
+            echo "::warning::iOS SDK $sdk: built without iPhone Duo fold support"
+          fi
+
       # The AetherEngine player (third_party/vesper_aether, dev-notes/aether-engine.md):
       # iPhone / iPad on iOS 18+ play full screen with it, older ones with mpv.
       # A failure leaves the app on mpv, not broken.
@@ -50,7 +65,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party/vesper_aether/ios/Frameworks/*.xcframework
-          key: ios-aether-${{ hashFiles('third_party/vesper_aether/engine/**', 'tools/apple/build_aether_engine.sh', 'tools/apple/aether_xcode26_fixes.py') }}
+          key: ios-aether-xcode27-${{ hashFiles('third_party/vesper_aether/engine/**', 'tools/apple/build_aether_engine.sh', 'tools/apple/aether_xcode26_fixes.py') }}
       - name: Build the AetherEngine player (iOS 18+)
         if: steps.aether-cache.outputs.cache-hit != 'true'
         continue-on-error: true

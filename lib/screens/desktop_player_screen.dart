@@ -113,6 +113,7 @@ import '../services/stream_open_check.dart';
 import '../services/skip_segments.dart';
 import '../widgets/glass_menu.dart';
 import '../services/ios_pip.dart';
+import '../services/iphone_duo.dart';
 import '../services/silo_api.dart';
 import '../services/tuliprox.dart';
 import '../widgets/top_notice_overlay.dart';
@@ -321,6 +322,41 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
   /// iPhone / iPad: the touch layout ([_touchControls]), landscape on a
   /// phone, controls that hide by themselves.
   bool get _touch => isIosTarget;
+
+  /// iPhone Duo half open like a laptop: the fold's band. The picture goes
+  /// above it, the controls below, and they stay up.
+  Rect? _tabletop;
+
+  /// iPhone Duo: this screen was last laid out phone-sized (the outer
+  /// screen) or not (the inner one). Null before the first layout.
+  bool? _phoneSized;
+
+  void _onDuoFold() {
+    if (!mounted) return;
+    _followDuo(MediaQuery.sizeOf(context));
+    setState(() {});
+  }
+
+  void _followDuo(Size size) {
+    final was = _tabletop;
+    _tabletop = IphoneDuo.fold.value?.tabletopIn(size);
+    if (was == null && _tabletop != null) _controlsVisible = true;
+    if ((was == null) != (_tabletop == null)) _armTouchHide();
+    // Opened or closed while playing: the outer screen's landscape lock
+    // would hold the inner one sideways too.
+    final phone = size.shortestSide < 600;
+    final before = _phoneSized;
+    _phoneSized = phone;
+    if (before == null || before == phone) return;
+    if (!phone) {
+      unawaited(SystemChrome.setPreferredOrientations([]));
+    } else if (widget.turnSideways) {
+      unawaited(SystemChrome.setPreferredOrientations([
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight
+      ]));
+    }
+  }
 
   /// iOS picture-in-picture is on: mpv is stopped and Apple's player has
   /// the stream (see [_startPip]).
@@ -1390,6 +1426,7 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
     super.didChangeDependencies();
     // Apple TV: this page shows the picture, it never covers it.
     AppleTvRenderSize.markVideoRoute(ModalRoute.of(context));
+    if (_touch) _followDuo(MediaQuery.sizeOf(context));
   }
 
   @override
@@ -1585,6 +1622,7 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
     _listenToPlayer();
     if (_touch) {
       IosPip.onStopped = _onPipStopped;
+      IphoneDuo.fold.addListener(_onDuoFold);
       // Full screen: no status bar. A phone turns sideways, also with its
       // rotation lock on (owner's iPhone 8: the player stayed portrait);
       // Rotate in the top bar goes back. Released in dispose.
@@ -2048,7 +2086,8 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
   /// Touch: the controls hide 4 s after the last touch while playing.
   void _armTouchHide() {
     _touchHide?.cancel();
-    if (!_touch || !_controlsVisible) return;
+    // iPhone Duo standing up: they cover no picture.
+    if (!_touch || !_controlsVisible || _tabletop != null) return;
     _touchHide = Timer(const Duration(seconds: 4), () {
       if (!mounted || !_player.state.playing || _sourceDrawerOpen) return;
       if (_dragMs != null) return;
@@ -2504,6 +2543,7 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
     _heldSkipGap?.cancel();
     _fitPillTimer?.cancel();
     if (_touch) {
+      IphoneDuo.fold.removeListener(_onDuoFold);
       if (_inPip || _pipStarting) unawaited(IosPip.stop());
       if (IosPip.onStopped == _onPipStopped) IosPip.onStopped = null;
       // The rest of the app turns freely again (with the lock on: portrait).
@@ -4676,8 +4716,14 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
           ),
         )),
       ),
-      Center(
-        child: keepUp(StreamBuilder<bool>(
+      Positioned(
+        left: 0,
+        right: 0,
+        // iPhone Duo half open: between the fold and the bottom bar.
+        top: _tabletop?.bottom ?? 0,
+        bottom: _tabletop == null ? 0 : 142,
+        child: Center(
+            child: keepUp(StreamBuilder<bool>(
           stream: _player.stream.playing,
           initialData: _player.state.playing,
           builder: (context, snapshot) {
@@ -4714,7 +4760,7 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
               ],
             );
           },
-        )),
+        ))),
       ),
       Positioned(
         left: 0,
@@ -4748,7 +4794,7 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
       if (_isLive && !_inCatchup && !_panelOpen)
         Positioned(
           left: 0,
-          top: 0,
+          top: _tabletop?.bottom ?? 0,
           bottom: 0,
           child: Center(child: PlayerSidePanelTab(onTap: _openPanel)),
         ),
@@ -5392,9 +5438,18 @@ class _DesktopPlayerScreenState extends State<DesktopPlayerScreen>
                 // button (which isn't part of that overlay at all) short of
                 // closing the app. This screen's own overlay below is the
                 // only controls surface.
-                KeyedSubtree(
-                    key: _videoAreaKey,
-                    child: _video(context.watch<AppPreferences>())),
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  right: 0,
+                  // iPhone Duo half open: only the upper half.
+                  bottom: _tabletop == null
+                      ? 0
+                      : math.max(0, size.height - _tabletop!.top),
+                  child: KeyedSubtree(
+                      key: _videoAreaKey,
+                      child: _video(context.watch<AppPreferences>())),
+                ),
                 if (!_inPip && !_pipStarting)
                   Positioned(
                     top: 64,
