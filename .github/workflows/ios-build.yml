@@ -32,7 +32,7 @@ jobs:
   build:
     # Xcode 27.1: a build from Xcode 26 stops short of the iPhone Duo's status
     # bar and camera, and its fold APIs aren't in that SDK.
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
