@@ -26,13 +26,13 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main, claude/appstore-build, iphone-duo]
+    branches: [iphone-duo-check]
 
 jobs:
   build:
     # Xcode 27.1: a build from Xcode 26 stops short of the iPhone Duo's status
     # bar and camera, and its fold APIs aren't in that SDK.
-    runs-on: xcode-27
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -70,7 +70,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party/vesper_aether/ios/Frameworks/*.xcframework
-          key: ios-aether-xcode27-${{ hashFiles('third_party/vesper_aether/engine/**', 'tools/apple/build_aether_engine.sh', 'tools/apple/aether_xcode26_fixes.py') }}
+          key: ios-aether-${{ hashFiles('third_party/vesper_aether/engine/**', 'tools/apple/build_aether_engine.sh', 'tools/apple/aether_xcode26_fixes.py') }}
       - name: Build the AetherEngine player (iOS 18+)
         if: steps.aether-cache.outputs.cache-hit != 'true'
         continue-on-error: true
